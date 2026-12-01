@@ -1,19 +1,3 @@
-# Copyright (c) (2025-2026), Choreo Labs LLC. (https://choreolabs.com).
-#
-# Choreo Labs licenses this file to you under the Apache License,
-# Version 2.0 (the "License"); you may not use this file except
-# in compliance with the License.
-# You may obtain a copy of the License at
-#
-# http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing,
-# software distributed under the License is distributed on an
-# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-# KIND, either express or implied.  See the License for the
-# specific language governing permissions and limitations
-# under the License.
-
 openapi: 3.0.0
 info:
   title: Custodian API
@@ -25,9 +9,52 @@ info:
     - Configure the unification rules that decide when two profiles belong to the same person.
     - Review and resolve the profile merges that identity resolution held back.
     - Manage consent categories and the attributes each category covers.
+    - Register and manage the data sources of an organization.
     - Configure the service for an organization.
     - Share schema attributes and unification rules with child organizations, and select which
       child organizations can use the service.
+
+    ## Source error codes
+
+    The error codes of the sources endpoints, and of the source features of the profile endpoints
+    (`?source=` and the attribute history). A 4xx returns the code in the `code` of the `Error`
+    body. A 500 returns only a `ServerError`, so its code is in the server log, not the response.
+
+    | Code | Status | Meaning |
+    |------|--------|---------|
+    | CDS-15701 | 500 | Adding the source failed. |
+    | CDS-15702 | 500 | Fetching the source or the sources failed. |
+    | CDS-15703 | 500 | Updating the source failed. |
+    | CDS-15704 | 500 | Deleting the source failed. |
+    | CDS-15705 | 500 | Recording the attribute history of a profile write failed; the write is not applied. |
+    | CDS-15706 | 500 | Fetching the attribute history failed (`GET /profiles/{profileId}/sources` and `/sources/history`). |
+    | CDS-15708 | 500 | Rotating the API key of the source failed; the old key still works. |
+    | CDS-15709 | 500 | Fetching the API key of the source to check `X-Source-Key` failed. |
+    | CDS-15710 | 500 | Fetching the attribute permissions of the source failed (`GET /sources/{sourceId}`, `GET /sources/{sourceId}/permissions`, and the profile calls with `?source=`). |
+    | CDS-15711 | 500 | Storing the attribute permissions failed (`POST /sources`, `PATCH /sources/{sourceId}`, `PUT` or `PATCH /sources/{sourceId}/permissions`); nothing is created or changed. |
+    | CDS-18001 | 400 | The body of `POST /sources` is not valid JSON, has a field of the wrong type, or has a field not in the schema. |
+    | CDS-18002 | 400 | `name` is missing, empty after trimming, or longer than 255 characters. |
+    | CDS-18003 | 400 | `icon_url` is not an absolute `https` URL, or is longer than 2048 characters. |
+    | CDS-18004 | 400 | `description` is missing, empty after trimming, or longer than 1024 characters. |
+    | CDS-18005 | 400 | The `sourceId` in the path is not a UUID. |
+    | CDS-18006 | 404 | The organization has no source with this ID. |
+    | CDS-18007 | 409 | Another source of the organization already uses this name. |
+    | CDS-18008 | 400 | The body of `PATCH /sources/{sourceId}` is not valid JSON, sends a field that cannot change (`source_id`, `type`, `created_at`, `updated_at`), sends `null` for `name`, `description` or `permissions`, or has a field not in the schema. |
+    | CDS-18009 | 400 | The body of `PATCH /sources/{sourceId}` is empty. |
+    | CDS-18010 | 400 | The `?source=` of a profile call is not a source of the organization. |
+    | CDS-18015 | 400 | The `attribute` filter of `GET /profiles/{profileId}/sources/history` is not a tracked attribute. |
+    | CDS-18016 | 400 | `type` is missing from `POST /sources`, or is not `WEBHOOK`, `APPLICATION` or `IDENTITY_PROVIDER`. |
+    | CDS-18017 | 401 | A profile call with `?source=` has no `X-Source-Key`, or a key that is not the current key of that source. |
+    | CDS-18018 | 400 | A `permissions` list is not an array, the body of `/sources/{sourceId}/permissions` is not `{"permissions": [...]}`, an entry has `attribute`, `read` or `write` missing, of the wrong type, or a field not in the schema, or the list of `PATCH /sources/{sourceId}/permissions` is empty. |
+    | CDS-18019 | 400 | An `attribute` is not `identity_attributes.<name>`, `traits.<name>` or `application_data.<application_identifier>.<name>` for a top-level attribute in the profile schema of the organization. |
+    | CDS-18020 | 400 | The same `attribute` is listed more than once in one request. |
+    | CDS-18021 | 400 | A permission has `write: true` and `read: false`; `write` needs `read`, except for a `writeOnly` attribute. |
+    | CDS-18022 | 403 | A profile write with `?source=` changes an attribute the source has no `write` permission for. The description lists every refused attribute; nothing is stored. |
+    | CDS-18023 | 400 | The application in `application_data.<application_identifier>.<name>` is not an application of the organization. |
+    | CDS-18024 | 400 | A permission the schema does not allow: `write: true` on an identity attribute or a `readOnly` attribute, or `read: true` on a `writeOnly` attribute. |
+
+    Retired and reserved, never reused: CDS-15707, CDS-18011, CDS-18012, CDS-18013, CDS-18014,
+    CDS-18025 and CDS-18026.
   version: 0.0.1
   license:
     name: Apache 2.0
@@ -185,8 +212,30 @@ paths:
 
         Fields that are not part of the request schema are rejected with a 400.
 
+        Every attribute the new profile has in `identity_attributes` and `traits` gets a `SET`
+        entry in its history (see `GET /profiles/{profileId}/sources/history`), naming the source of the
+        call, or no source when the call has no `?source=`. The history is written in the same
+        transaction as the profile, so a profile is never stored without it: if the history
+        cannot be written, nothing is stored and the call returns a 500 (CDS-15705).
+
+        With `?source=<sourceId>`, the body is in CDS format, as without it, and the call must
+        also send the source's API key in `X-Source-Key`; see the `401`.
+
+        With `?source=`, the source's attribute permissions apply (see the `source` parameter):
+        - every attribute of `identity_attributes`, `traits` and `application_data` the new
+          profile has needs `write`. If any is not permitted, nothing is stored, no history is written, and the
+          call returns a 403 (CDS-18022) that lists every refused attribute.
+        - the profile returned, by the 201 and by the 200 for an existing cookie, has only the
+          attributes of `identity_attributes`, `traits` and `application_data` the source may
+          `read`.
+
+        The 200 for an existing `cds_profile` cookie writes nothing, so it adds no history.
+
         <br><b>Scope required:</b> `profile:create`
       operationId: createProfile
+      parameters:
+        - $ref: '#/components/parameters/SourceQuery'
+        - $ref: '#/components/parameters/SourceKey'
       requestBody:
         required: true
         content:
@@ -218,9 +267,9 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          $ref: '#/components/responses/SourceKeyUnauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/SourceWriteForbidden'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -244,8 +293,8 @@ paths:
       responses:
         '200':
           description: |
-            The event was processed. `AUTHENTICATION_SUCCESS`, `SESSION_TERMINATE`,
-            `SESSION_EXPIRE` and an event that CDS ignores return `{"status": "updated"}`. The profile events (`POST_ADD_USER`,
+            The event was processed. `AUTHENTICATION_SUCCESS`, `SESSION_TERMINATE` and an event
+            that CDS ignores return `{"status": "updated"}`. The profile events (`POST_ADD_USER`,
             `POST_DELETE_USER_WITH_ID` and the two claim events) return an empty body.
           content:
             application/json:
@@ -273,12 +322,7 @@ paths:
       tags: [Profile]
       summary: Link an anonymous profile to a user
       description: |
-        Sets the `user_id` of an anonymous profile. The user must already have a permanent profile,
-        which the identity provider creates when it syncs the user. Otherwise the link is rejected
-        with `CDS-11019`. The anonymous `identity_attributes` only fill those the permanent profile
-        has no value for: the identity provider is the source of truth for the identity attributes
-        of a profile linked to a user, and unification merges the anonymous profile into the
-        permanent one.
+        Sets the `user_id` of an anonymous profile.
         The call is idempotent: linking a profile to the user it is already linked to returns
         a 200 with no change.
 
@@ -310,15 +354,9 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
-          description: |
-            Not Found. The profile does not exist (`CDS-11001`), or the user has no permanent
-            profile (`CDS-11019`).
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+          $ref: '#/components/responses/ProfileNotFound'
         '409':
-          description: Conflict. The profile is already linked to a different user (`CDS-11017`).
+          description: Conflict. The profile is already linked to a different user (`PROFILE_ALREADY_LINKED`).
           content:
             application/json:
               schema:
@@ -336,6 +374,13 @@ paths:
         Unless the caller is a system application, the profile is filtered by consent: only
         the attributes covered by a consent the profile has given are returned. Use
         `consentCategoryId` to limit this to specific consent categories.
+
+        With `?source=<sourceId>`, the call must also send the source's API key in
+        `X-Source-Key`; see the `401`. The profile then has only the attributes of
+        `identity_attributes`, `traits` and `application_data` the source may `read` (see the
+        `source` parameter). This applies on top of the consent filter and of the
+        `application_data` filters: an attribute must pass all of them. The profile is always
+        in CDS format.
 
         <br><b>Scope required:</b> `profile:view`
       operationId: getProfile
@@ -369,9 +414,11 @@ paths:
             type: array
             items:
               type: string
+        - $ref: '#/components/parameters/SourceQuery'
+        - $ref: '#/components/parameters/SourceKey'
       responses:
         '200':
-          description: Profile retrieved successfully
+          description: Profile retrieved successfully.
           content:
             application/json:
               schema:
@@ -379,7 +426,7 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          $ref: '#/components/responses/SourceKeyUnauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
@@ -393,15 +440,35 @@ paths:
         Partially updates a profile.
         `identity_attributes`, `traits` and `application_data` in the body are deep merged
         into the existing values. If the profile has been merged into another profile, the
-        patch is applied to that profile's data. Fields that are not part of the request
-        schema, `user_id` included, are rejected with a 400.
+        patch is applied to that profile's data.
 
-        The identity provider is the source of truth for the `identity_attributes` of a profile
-        linked to a user, so a patch that changes them on such a profile is rejected with
-        `CDS-11018`. They can be changed only on an anonymous profile.
+        With `?source=<sourceId>`, the body is in CDS format, as without it, and the call must
+        also send the source's API key in `X-Source-Key`; see the `401`.
+
+        With `?source=`, the source's attribute permissions apply (see the `source` parameter):
+        - every attribute of `identity_attributes`, `traits` and `application_data` the patch
+          changes, by adding, changing or removing it, needs `write`. Sending a value the attribute already has is
+          not a change and needs no permission. If any change is not permitted, the whole patch
+          is refused: nothing is stored, no history is written, and the call returns a 403
+          (CDS-18022) that lists every refused attribute.
+        - the profile returned has only the attributes of `identity_attributes`, `traits` and
+          `application_data` the source may `read`.
+
+        Each attribute of `identity_attributes` and `traits` whose value the patch actually
+        changes gets an entry in its history (see `GET /profiles/{profileId}/sources/history`): `SET`
+        when it is added or changed, `REMOVED` when it is taken away. Sending a value the
+        attribute already has adds nothing. Values are compared as JSON: `1` and `1.0` are the same
+        value, but an array with the same items in another order is a new value. The history is
+        written in the same transaction as the update; if it cannot be written, the update is not
+        applied and the call returns a 500 (CDS-15705). The entry names the source of the call, or no source
+        without `?source=`. For a profile merged into another, the entries go to the profile
+        whose data changes.
 
         <br><b>Scope required:</b> `profile:update`
       operationId: patchProfile
+      parameters:
+        - $ref: '#/components/parameters/SourceQuery'
+        - $ref: '#/components/parameters/SourceKey'
       requestBody:
         required: true
         content:
@@ -418,9 +485,9 @@ paths:
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          $ref: '#/components/responses/SourceKeyUnauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          $ref: '#/components/responses/SourceWriteForbidden'
         '404':
           $ref: '#/components/responses/ProfileNotFound'
         '500':
@@ -445,6 +512,97 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /profiles/{profileId}/sources:
+    parameters:
+      - $ref: '#/components/parameters/ProfileId'
+    get:
+      tags: [Profile]
+      summary: Get where each attribute of a profile came from
+      description: |
+        The current state of each attribute of `identity_attributes` and `traits` of the profile,
+        worked out from its history (see `GET /profiles/{profileId}/sources/history`), sorted by
+        attribute:
+        - `source_id` and `source_name` come from the attribute's latest change (`null` for a
+          change made without `?source=`)
+        - `created_at` is the attribute's first `SET` (or `MERGED`) since it was last removed, so
+          for an attribute removed and set again it is when it was set again
+        - `updated_at` is the time of its latest change
+        - an attribute whose latest change is `REMOVED` has no value and is left out
+
+        A profile merged into another reads the attributes of the profile that holds the merged
+        data. Attributes the caller cannot read are left out, as in `GET /profiles/{profileId}`.
+
+        <br><b>Scope required:</b> `profile:view`
+      operationId: getProfileSources
+      responses:
+        '200':
+          description: The attributes of the profile, sorted by attribute. Empty when it has none.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AttributeSource'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/ProfileNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /profiles/{profileId}/sources/history:
+    parameters:
+      - $ref: '#/components/parameters/ProfileId'
+    get:
+      tags: [Profile]
+      summary: Get the attribute history of a profile
+      description: |
+        Every change to an attribute of `identity_attributes` and `traits` of the profile, newest
+        first: which attribute, its `action` (`SET`, `REMOVED` or `MERGED`), when, and which source
+        made the change (`null` for a call without `?source=`). Only actual changes are listed; a
+        call that sends a value the attribute already has adds nothing. Rows are only ever added.
+
+        A deleted source stays in the history under the name it had. A profile merged into another
+        reads the history of the profile that holds the merged data.
+
+        Attributes the caller cannot read are left out, as in `GET /profiles/{profileId}`.
+
+        <br><b>Scope required:</b> `profile:view`
+      operationId: getProfileSourceHistory
+      parameters:
+        - name: attribute
+          in: query
+          required: false
+          description: |
+            Limits the history to one attribute, given as `identity_attributes.<name>` or
+            `traits.<name>` for a top-level attribute. Any other value gives a 400 (CDS-18015).
+          schema:
+            type: string
+          example: traits.email
+      responses:
+        '200':
+          description: The changes, newest first. Empty when the profile has none.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AttributeChange'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/ProfileNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   /profiles/{profileId}/consents:
     parameters:
       - $ref: '#/components/parameters/ProfileId'
@@ -452,8 +610,7 @@ paths:
       tags: [Profile]
       summary: Get the consents of a profile
       description: |
-        <b>Scope required:</b> `profile_consent:view`
-        <br>The profile view scope does not authorize this operation.
+        <b>Scope required:</b> `profile:view`
       operationId: getProfileConsents
       responses:
         '200':
@@ -478,8 +635,7 @@ paths:
       tags: [Profile]
       summary: Update the consents of a profile
       description: |
-        <b>Scope required:</b> `profile_consent:update`
-        <br>The profile update scope does not authorize this operation.
+        <b>Scope required:</b> `profile:update`
       operationId: updateProfileConsents
       requestBody:
         required: true
@@ -767,8 +923,8 @@ paths:
       summary: Update a schema attribute
       description: |
         Despite the method, this is a **partial
-        update**: only the fields in the body change. Fields that are not part of the request
-        schema are rejected with a 400.
+        update**: only the fields in the body change. The body is any JSON object of attribute
+        fields.
 
         Not allowed for `identity_attributes`, which returns a 400.
 
@@ -780,48 +936,10 @@ paths:
           application/json:
             schema:
               type: object
-              additionalProperties: false
+              additionalProperties: true
               description: The attribute fields to change.
-              required: [attribute_name, value_type, merge_strategy, mutability]
-              properties:
-                attribute_name:
-                  type: string
-                display_name:
-                  type: string
-                value_type:
-                  type: string
-                merge_strategy:
-                  type: string
-                mutability:
-                  type: string
-                multi_valued:
-                  type: boolean
-                canonical_values:
-                  type: array
-                  items:
-                    type: object
-                    properties:
-                      value:
-                        type: string
-                      label:
-                        type: string
-                sub_attributes:
-                  type: array
-                  items:
-                    type: object
-                    properties:
-                      attribute_id:
-                        type: string
-                      attribute_name:
-                        type: string
-                application_identifier:
-                  type: string
               example:
-                attribute_name: traits.city
                 display_name: Preferred city
-                value_type: string
-                merge_strategy: overwrite
-                mutability: readWrite
       responses:
         '200':
           description: The attribute after the update.
@@ -831,9 +949,8 @@ paths:
                 $ref: '#/components/schemas/ProfileSchemaAttribute'
         '400':
           description: |
-            Bad Request. The body is not valid, has a field that cannot be updated or a value of
-            the wrong type, the scope is `identity_attributes` or not a valid scope, or CDS is not
-            enabled.
+            Bad Request. The body is not valid (this response can have a plain text body), the
+            scope is `identity_attributes` or not a valid scope, or CDS is not enabled.
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1461,6 +1578,496 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /sources:
+    post:
+      tags: [Sources]
+      summary: Add a source
+      description: |
+        Registers a data source, optionally with its attribute `permissions`, in one
+        transaction: if anything is invalid, nothing is created. Omitted `permissions` means the
+        source can read and write nothing. The 201 carries the source's `api_key`, returned only
+        this once. A child organization cannot add a source.
+
+        <br><b>Scope required:</b> `source:create`
+      operationId: addSource
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SourceRequest'
+            examples:
+              withPermissions:
+                summary: An application source with permissions on all three kinds of attribute
+                value:
+                  name: Mobile App
+                  type: APPLICATION
+                  description: Events from the iOS and Android apps
+                  icon_url: https://cdn.example.com/icons/mobile.png
+                  permissions:
+                    - attribute: identity_attributes.email
+                      read: true
+                      write: false
+                    - attribute: traits.loyalty_tier
+                      read: true
+                      write: true
+                    - attribute: application_data.mobile_app.theme
+                      read: true
+                      write: true
+              withoutPermissions:
+                summary: A webhook source with no icon and no permissions
+                value:
+                  name: Salesforce CRM
+                  type: WEBHOOK
+                  description: Contacts synced from Salesforce
+      responses:
+        '201':
+          description: Source added
+          headers:
+            Location:
+              description: URL of the new source, `.../sources/{sourceId}`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceCreated'
+              examples:
+                withPermissions:
+                  summary: The new source with its `source_id`, sorted permissions and `api_key`
+                  value:
+                    source_id: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
+                    name: Mobile App
+                    type: APPLICATION
+                    description: Events from the iOS and Android apps
+                    icon_url: https://cdn.example.com/icons/mobile.png
+                    permissions:
+                      - attribute: application_data.mobile_app.theme
+                        read: true
+                        write: true
+                      - attribute: identity_attributes.email
+                        read: true
+                        write: false
+                      - attribute: traits.loyalty_tier
+                        read: true
+                        write: true
+                    api_key: cds_sk_BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSY
+                    created_at: '2026-11-25T06:00:00Z'
+                    updated_at: '2026-11-25T06:00:00Z'
+                withoutPermissions:
+                  summary: A new source without permissions
+                  value:
+                    source_id: 9a4d2e7b-1c3f-4b8a-a6e5-0f2c7d9b3e14
+                    name: Salesforce CRM
+                    type: WEBHOOK
+                    description: Contacts synced from Salesforce
+                    permissions: []
+                    api_key: cds_sk_ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4Q
+                    created_at: '2026-11-20T08:30:00Z'
+                    updated_at: '2026-11-20T08:30:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/SourceConflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    get:
+      tags: [Sources]
+      summary: Get all sources
+      description: |
+        The sources of the organization, newest first, as a plain array without pagination
+        (empty when there are none). Each item is a short summary: no permissions, timestamps
+        or key. Get one source for the full details.
+
+        <br><b>Scope required:</b> `source:view`
+      operationId: getAllSources
+      responses:
+        '200':
+          description: Sources retrieved
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Source'
+              examples:
+                twoSources:
+                  summary: One source with an icon, one without
+                  value:
+                    - source_id: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
+                      name: Mobile App
+                      type: APPLICATION
+                      description: Events from the iOS and Android apps
+                      icon_url: https://cdn.example.com/icons/mobile.png
+                    - source_id: 9a4d2e7b-1c3f-4b8a-a6e5-0f2c7d9b3e14
+                      name: Salesforce CRM
+                      type: WEBHOOK
+                      description: Contacts synced from Salesforce
+                empty:
+                  summary: An organization with no sources
+                  value: []
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /sources/{sourceId}:
+    parameters:
+      - $ref: '#/components/parameters/SourceId'
+    get:
+      tags: [Sources]
+      summary: Get source by ID
+      description: |
+        The full source with its `permissions` (sorted, `[]` when none) and timestamps. It does
+        not repeat `source_id` and shows nothing about the API key.
+
+        <br><b>Scope required:</b> `source:view`
+      operationId: getSource
+      responses:
+        '200':
+          description: Source retrieved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceDetails'
+              examples:
+                withPermissions:
+                  summary: A source with permissions
+                  value:
+                    name: Mobile App
+                    type: APPLICATION
+                    description: Events from the iOS and Android apps
+                    icon_url: https://cdn.example.com/icons/mobile.png
+                    permissions:
+                      - attribute: application_data.mobile_app.theme
+                        read: true
+                        write: true
+                      - attribute: identity_attributes.email
+                        read: true
+                        write: false
+                      - attribute: traits.loyalty_tier
+                        read: true
+                        write: true
+                    created_at: '2026-11-25T06:00:00Z'
+                    updated_at: '2026-11-25T06:00:00Z'
+                withoutPermissions:
+                  summary: A source with no icon and no permissions
+                  value:
+                    name: Salesforce CRM
+                    type: WEBHOOK
+                    description: Contacts synced from Salesforce
+                    permissions: []
+                    created_at: '2026-11-20T08:30:00Z'
+                    updated_at: '2026-11-22T14:10:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/SourceNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    patch:
+      tags: [Sources]
+      summary: Update a source
+      description: |
+        Changes only the fields sent, in one transaction; `updated_at` is set by CDS. An admin
+        call: it needs no API key and never changes it. `permissions` replaces the whole list.
+        Returns the full source. A child organization cannot update a source.
+
+        <br><b>Scope required:</b> `source:update`
+      operationId: patchSource
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SourcePatch'
+            examples:
+              renameAndRemoveIcon:
+                summary: Rename the source and remove its icon; permissions unchanged
+                value:
+                  name: Mobile Apps
+                  icon_url: null
+              replacePermissions:
+                summary: Replace the whole permission list
+                value:
+                  permissions:
+                    - attribute: traits.loyalty_tier
+                      read: true
+                      write: false
+              removePermissions:
+                summary: Remove every permission
+                value:
+                  permissions: []
+      responses:
+        '200':
+          description: Source updated. The body is the full source.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceDetails'
+              examples:
+                replacePermissions:
+                  summary: After replacing the permissions
+                  value:
+                    name: Mobile App
+                    type: APPLICATION
+                    description: Events from the iOS and Android apps
+                    icon_url: https://cdn.example.com/icons/mobile.png
+                    permissions:
+                      - attribute: traits.loyalty_tier
+                        read: true
+                        write: false
+                    created_at: '2026-11-25T06:00:00Z'
+                    updated_at: '2026-12-01T09:45:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/SourceNotFound'
+        '409':
+          $ref: '#/components/responses/SourceConflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    delete:
+      tags: [Sources]
+      summary: Delete source
+      description: |
+        Deletes the source, its API key and its attribute permissions, so the key stops working
+        at once. The profiles it wrote are not changed, and their
+        `GET /profiles/{profileId}/sources/history` keeps the source's name.
+
+        The call is idempotent: deleting a source that does not exist also returns a 204. A
+        `sourceId` that is not a UUID gives a 400.
+
+        <br><b>Scope required:</b> `source:delete`
+      operationId: deleteSource
+      responses:
+        '204':
+          description: Source deleted, or it did not exist.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /sources/{sourceId}/rotate-key:
+    parameters:
+      - $ref: '#/components/parameters/SourceId'
+    post:
+      tags: [Sources]
+      summary: Rotate the API key of a source
+      description: |
+        Generates a new API key for the source and returns it. The call takes no body. The old
+        key stops working at once: a profile call that sends it in `X-Source-Key` gets a 401
+        (CDS-18017). This is also how a lost key is replaced: a key cannot be recovered.
+
+        The new key is returned only in this response; CDS keeps only a hash of it. If it is
+        lost, rotate it again. The source itself, including `updated_at`, does not change.
+
+        A `sourceId` that is not a UUID gives a 400. A child organization cannot rotate a key.
+
+        <br><b>Scope required:</b> `source:update`
+      operationId: rotateSourceKey
+      responses:
+        '200':
+          description: Key rotated. The old key no longer works.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceKey'
+              example:
+                api_key: cds_sk_ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5_gIGCg4Q
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/SourceNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /sources/{sourceId}/permissions:
+    parameters:
+      - $ref: '#/components/parameters/SourceId'
+    get:
+      tags: [Sources]
+      summary: Get the attribute permissions of a source
+      description: |
+        Every permission of the source in one list, sorted by `attribute`;
+        `{"permissions": []}` when it has none.
+
+        <br><b>Scope required:</b> `source:view`
+      operationId: getSourcePermissions
+      responses:
+        '200':
+          description: The permissions of the source.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourcePermissionList'
+              examples:
+                someAttributes:
+                  summary: A source with permissions on all three kinds of attribute
+                  value:
+                    permissions:
+                      - attribute: application_data.mobile_app.theme
+                        read: true
+                        write: true
+                      - attribute: identity_attributes.email
+                        read: true
+                        write: false
+                      - attribute: traits.loyalty_tier
+                        read: true
+                        write: true
+                none:
+                  summary: A source with no permissions
+                  value:
+                    permissions: []
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/SourceNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    put:
+      tags: [Sources]
+      summary: Replace the attribute permissions of a source
+      description: |
+        Replaces all the permissions with the list sent, in one transaction;
+        `{"permissions": []}` removes them all. Returns the stored list. A child organization
+        cannot change permissions.
+
+        <br><b>Scope required:</b> `source:update`
+      operationId: putSourcePermissions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SourcePermissionList'
+            examples:
+              replace:
+                summary: Replace the permissions with these two
+                value:
+                  permissions:
+                    - attribute: traits.loyalty_tier
+                      read: true
+                      write: true
+                    - attribute: identity_attributes.email
+                      read: true
+                      write: false
+              removeAll:
+                summary: Remove every permission
+                value:
+                  permissions: []
+      responses:
+        '200':
+          description: Permissions replaced. The body is the stored list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourcePermissionList'
+              example:
+                permissions:
+                  - attribute: identity_attributes.email
+                    read: true
+                    write: false
+                  - attribute: traits.loyalty_tier
+                    read: true
+                    write: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/SourceNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    patch:
+      tags: [Sources]
+      summary: Change some attribute permissions of a source
+      description: |
+        Changes only the attributes sent, in one transaction: a new attribute is added, a listed
+        one gets the new `read` and `write`, and one sent with `read: false` and `write: false`
+        is removed. Attributes not sent stay as they are. The list must not be empty. Returns
+        the full stored list. A child organization cannot change permissions.
+
+        <br><b>Scope required:</b> `source:update`
+      operationId: patchSourcePermissions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/SourcePermissionList'
+                - type: object
+                  properties:
+                    permissions:
+                      minItems: 1
+            examples:
+              addOneRemoveOne:
+                summary: Add write access to the theme, and remove the email
+                value:
+                  permissions:
+                    - attribute: application_data.mobile_app.theme
+                      read: true
+                      write: true
+                    - attribute: identity_attributes.email
+                      read: false
+                      write: false
+      responses:
+        '200':
+          description: Permissions changed. The body is the full stored list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourcePermissionList'
+              example:
+                permissions:
+                  - attribute: application_data.mobile_app.theme
+                    read: true
+                    write: true
+                  - attribute: traits.loyalty_tier
+                    read: true
+                    write: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/SourceNotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   /config:
     get:
       tags: [Admin Config]
@@ -1488,10 +2095,15 @@ paths:
         Only the fields in the body change. Fields that
         are not part of the request schema are rejected with a 400.
 
+        The request is authorized with a bearer token that has the scope below, or with the
+        admin credentials (HTTP Basic), which the identity server uses to send the CDS enable
+        setting of an organization.
+
         <br><b>Scope required:</b> `admin_config:update`
       operationId: updateAdminConfig
       security:
         - bearerAuth: [ ]
+        - basicAuth: [ ]
       requestBody:
         required: true
         content:
@@ -1511,37 +2123,6 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
-        '500':
-          $ref: '#/components/responses/InternalServerError'
-
-  /config/sync:
-    post:
-      tags: [Admin Config]
-      summary: Receive the CDS enable setting of the organization from the identity provider
-      description: >-
-        The identity provider sends the CDS enable setting of a root organization when the setting
-        changes. Only the identity provider calls this endpoint, with the admin credentials. Only
-        cds_enabled can be sent, and the other settings do not change.
-      operationId: syncAdminConfig
-      security:
-        - basicAuth: [ ]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/AdminConfigSync'
-      responses:
-        '200':
-          description: The configuration after the update.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AdminConfig'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -1635,10 +2216,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: |
-            Conflict. The task is already resolved, or it was approved or rejected after one of its
-            profiles was merged with another profile. In that case the task is cancelled, and both
-            profiles are evaluated again.
+          description: Conflict. The task is already resolved.
           content:
             application/json:
               schema:
@@ -1692,8 +2270,7 @@ paths:
                     type: string
                     example: ready
         '503':
-          description: >-
-            Service Unavailable. The service is not ready. The reason is in the application log.
+          description: Service Unavailable. The service is not ready.
           content:
             application/json:
               schema:
@@ -1702,6 +2279,8 @@ paths:
                   status:
                     type: string
                     example: not ready
+                  error:
+                    type: string
 
   /organizations/event-sync:
     post:
@@ -1982,6 +2561,43 @@ components:
       required: true
       schema:
         type: string
+    SourceId:
+      name: sourceId
+      in: path
+      required: true
+      description: The `source_id` CDS generated when the source was added.
+      schema:
+        type: string
+        format: uuid
+      example: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
+    SourceQuery:
+      name: source
+      in: query
+      required: false
+      description: |
+        The `source_id` of the calling source. Omitted, the call works as before and the
+        attribute history records no source. Given, it must be a source of the organization
+        (CDS-18010), the history names it, the source's API key must be sent in `X-Source-Key`
+        (on top of the OAuth token), and its `permissions` apply: a write that changes an
+        attribute it may not `write` is refused as a whole (403, CDS-18022), and a returned
+        profile has only the attributes it may `read` (`profile_id`, `user_id`, `meta` and the
+        merge references are always returned). The schema's `mutability` still applies. Bodies
+        and responses are always in CDS format. Merges CDS makes itself are not checked.
+      schema:
+        type: string
+        format: uuid
+      example: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
+    SourceKey:
+      name: X-Source-Key
+      in: header
+      required: false
+      description: |
+        The API key of the source named by `?source=`, as returned by `POST /sources` or
+        `POST /sources/{sourceId}/rotate-key`. Required when `?source=` is given; ignored
+        without it.
+      schema:
+        $ref: '#/components/schemas/SourceApiKey'
+      example: cds_sk_BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSY
     RuleId:
       name: ruleId
       in: path
@@ -2024,6 +2640,53 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ServerError'
+    SourceNotFound:
+      description: Not Found. The organization has no source with this ID.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: CDS-18006
+            message: Source not found.
+            description: No source with ID '3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90' exists in organization 'carbon.super'.
+    SourceWriteForbidden:
+      description: |
+        Forbidden. The token does not have the scope the operation requires, a child
+        organization tried to write, or, with `?source=`, the write changes attributes the
+        source has no `write` permission for (CDS-18022). For CDS-18022 the description lists
+        every refused attribute, and nothing is stored.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: CDS-18022
+            message: Source not permitted to write.
+            description: 'The source may not write: traits.loyalty_tier, application_data.mobile_app.theme.'
+    SourceKeyUnauthorized:
+      description: |
+        Unauthorized. The credentials are missing or not valid for the organization of the path,
+        or, with `?source=`, `X-Source-Key` is missing or is not the current key of that source
+        (CDS-18017).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: CDS-18017
+            message: Invalid source key.
+            description: The 'X-Source-Key' header is missing or is not the key of the source.
+    SourceConflict:
+      description: Conflict. Another source of the organization already uses this name.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: CDS-18007
+            message: Source already exists.
+            description: A source named 'Mobile App' already exists in this organization.
     ProfileNotFound:
       description: Not Found. The profile does not exist.
       content:
@@ -2276,10 +2939,9 @@ components:
           description: |
             Identity server event name. The events that CDS acts on are `POST_ADD_USER`,
             `POST_DELETE_USER_WITH_ID`, `POST_SET_USER_CLAIM_VALUE_WITH_ID`,
-            `POST_SET_USER_CLAIM_VALUES_WITH_ID`, `AUTHENTICATION_SUCCESS`, `SESSION_TERMINATE`
-            and `SESSION_EXPIRE`. `AUTHENTICATION_SUCCESS` needs `userId` and attaches the user to
-            the anonymous profile of `profileCookie`. `SESSION_TERMINATE` and `SESSION_EXPIRE`
-            deactivate that cookie when it belongs to the profile of `userId`.
+            `POST_SET_USER_CLAIM_VALUES_WITH_ID`, `AUTHENTICATION_SUCCESS` and
+            `SESSION_TERMINATE`. `AUTHENTICATION_SUCCESS` needs `userId` and attaches the user to
+            the anonymous profile of `profileCookie`. `SESSION_TERMINATE` deactivates that cookie.
             Any other event is accepted and ignored.
         userId:
           type: string
@@ -2543,6 +3205,320 @@ components:
           readOnly: true
           description: Schema attribute ID. Derived from the profile schema, never sent.
 
+    SourceRequest:
+      type: object
+      additionalProperties: false
+      description: The body of `POST /sources`. Fields that are not listed are rejected.
+      required:
+        - name
+        - type
+        - description
+      properties:
+        name:
+          $ref: '#/components/schemas/SourceName'
+        type:
+          $ref: '#/components/schemas/SourceType'
+        description:
+          $ref: '#/components/schemas/SourceDescription'
+        icon_url:
+          $ref: '#/components/schemas/SourceIconUrl'
+        permissions:
+          $ref: '#/components/schemas/SourcePermissions'
+
+    SourcePatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: |
+        The body of `PATCH /sources/{sourceId}`: only the fields sent change. `source_id`,
+        `type`, `created_at` and `updated_at` cannot change, and `null` is rejected for `name`,
+        `description` and `permissions`.
+      properties:
+        name:
+          $ref: '#/components/schemas/SourceName'
+        description:
+          $ref: '#/components/schemas/SourceDescription'
+        icon_url:
+          type: string
+          format: uri
+          maxLength: 2048
+          nullable: true
+          description: The new absolute `https` icon URL; `null` removes the icon.
+          example: https://cdn.example.com/icons/mobile-v2.png
+        permissions:
+          allOf:
+            - $ref: '#/components/schemas/SourcePermissions'
+          description: Replaces the whole list; `[]` removes every permission.
+
+    SourceName:
+      type: string
+      minLength: 1
+      maxLength: 255
+      description: Display name, 1 to 255 characters after trimming, unique in the organization.
+      example: Mobile App
+
+    SourceDescription:
+      type: string
+      minLength: 1
+      maxLength: 1024
+      description: What the source is and what data it sends; 1 to 1024 characters after trimming.
+      example: Events from the iOS and Android apps
+
+    SourceIconUrl:
+      type: string
+      format: uri
+      maxLength: 2048
+      description: Absolute `https` URL of the icon shown for the source. Optional.
+      example: https://cdn.example.com/icons/mobile.png
+
+    SourceType:
+      type: string
+      enum:
+        - WEBHOOK
+        - APPLICATION
+        - IDENTITY_PROVIDER
+      maxLength: 32
+      description: |
+        The kind of source, fixed when it is created: `WEBHOOK` (a system that pushes data over
+        HTTP, such as a CRM), `APPLICATION` (a web or mobile app of the organization) or
+        `IDENTITY_PROVIDER`.
+      example: APPLICATION
+
+    Source:
+      type: object
+      description: An item of `GET /sources`. `icon_url` is present only when the source has one.
+      required:
+        - source_id
+        - name
+        - type
+        - description
+      properties:
+        source_id:
+          $ref: '#/components/schemas/SourceIdValue'
+        name:
+          $ref: '#/components/schemas/SourceName'
+        type:
+          $ref: '#/components/schemas/SourceType'
+        description:
+          $ref: '#/components/schemas/SourceDescription'
+        icon_url:
+          $ref: '#/components/schemas/SourceIconUrl'
+
+    SourceDetails:
+      type: object
+      description: |
+        The full source, returned by `GET` and `PATCH /sources/{sourceId}`, which already name it
+        in the path, so it has no `source_id`. `icon_url` is present only when set.
+      required:
+        - name
+        - type
+        - description
+        - permissions
+        - created_at
+        - updated_at
+      properties:
+        name:
+          $ref: '#/components/schemas/SourceName'
+        type:
+          $ref: '#/components/schemas/SourceType'
+        description:
+          $ref: '#/components/schemas/SourceDescription'
+        icon_url:
+          $ref: '#/components/schemas/SourceIconUrl'
+        permissions:
+          $ref: '#/components/schemas/SourcePermissions'
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+          example: '2026-11-25T06:00:00Z'
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+          description: Set by CDS on every change, including a change of permissions.
+          example: '2026-11-25T06:00:00Z'
+
+    SourceCreated:
+      description: |
+        The response of `POST /sources`: the full source with its `source_id` and its `api_key`.
+        Store the key now: it cannot be shown again.
+      allOf:
+        - type: object
+          required:
+            - source_id
+            - api_key
+          properties:
+            source_id:
+              $ref: '#/components/schemas/SourceIdValue'
+            api_key:
+              $ref: '#/components/schemas/SourceApiKey'
+        - $ref: '#/components/schemas/SourceDetails'
+
+    SourceIdValue:
+      type: string
+      format: uuid
+      readOnly: true
+      description: Identifier CDS generated when the source was added, a lowercase UUID.
+      example: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
+
+    SourceKey:
+      type: object
+      description: |
+        The response of `POST /sources/{sourceId}/rotate-key`: the new key, shown only once.
+      required:
+        - api_key
+      properties:
+        api_key:
+          $ref: '#/components/schemas/SourceApiKey'
+
+    SourceApiKey:
+      type: string
+      minLength: 50
+      maxLength: 50
+      description: |
+        The API key of a source: `cds_sk_` followed by 32 random bytes in unpadded base64url
+        (43 characters). Returned only when it is generated, by `POST /sources` and
+        `POST /sources/{sourceId}/rotate-key`, and never again in any form; CDS keeps only its
+        SHA-256 hash. If it is lost, rotate it with `POST /sources/{sourceId}/rotate-key`. Sent
+        in `X-Source-Key` on the profile calls with `?source=`.
+      example: cds_sk_BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSY
+
+    SourcePermissions:
+      type: array
+      description: |
+        What a source may read and write through `?source=`, one entry per attribute; responses
+        sort by `attribute`. Deny by default: an attribute not listed can be neither read nor
+        written. An entry with `read: false` and `write: false` grants nothing and is not
+        stored. When a schema attribute is deleted, its permissions are removed with it.
+      items:
+        $ref: '#/components/schemas/SourcePermission'
+      example:
+        - attribute: identity_attributes.email
+          read: true
+          write: false
+        - attribute: traits.loyalty_tier
+          read: true
+          write: true
+
+    SourcePermission:
+      type: object
+      additionalProperties: false
+      description: |
+        What a source may do with one attribute. `write` needs `read`, except for a `writeOnly`
+        attribute, which takes no `read`. Identity attributes and `readOnly` attributes cannot
+        get `write`.
+      required:
+        - attribute
+        - read
+        - write
+      properties:
+        attribute:
+          type: string
+          minLength: 1
+          maxLength: 255
+          pattern: '^((identity_attributes|traits)\.[^.]+|application_data\.[^.]+\.[^.]+)$'
+          description: |
+            The full path of a top-level attribute that exists in the profile schema of the
+            organization: `identity_attributes.<name>`, `traits.<name>` or
+            `application_data.<application_identifier>.<name>`. A complex attribute such as
+            `traits.address` covers its sub-attributes.
+          example: traits.loyalty_tier
+        read:
+          type: boolean
+          description: The source may see the attribute in the profiles it reads.
+          example: true
+        write:
+          type: boolean
+          description: The source may add, change or remove the attribute.
+          example: true
+
+    SourcePermissionList:
+      type: object
+      additionalProperties: false
+      description: The body and response of `/sources/{sourceId}/permissions`.
+      required:
+        - permissions
+      properties:
+        permissions:
+          $ref: '#/components/schemas/SourcePermissions'
+
+    AttributeSource:
+      type: object
+      description: Where the current value of one attribute of a profile came from.
+      required:
+        - attribute
+        - source_id
+        - source_name
+        - created_at
+        - updated_at
+      properties:
+        attribute:
+          type: string
+          description: The profile schema attribute, by its CDS name.
+          example: traits.email
+        source_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The source of the attribute's latest change, `null` when that change had none.
+          example: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
+        source_name:
+          type: string
+          nullable: true
+          description: The source's name at the time of that change. Kept after the source is deleted.
+          example: CRM
+        created_at:
+          type: string
+          format: date-time
+          description: The attribute's first `SET` (or `MERGED`) since it was last removed.
+          example: '2026-11-20T10:00:00Z'
+        updated_at:
+          type: string
+          format: date-time
+          description: The time of the attribute's latest change.
+          example: '2026-11-27T09:15:00Z'
+
+    AttributeChange:
+      type: object
+      description: One change to one attribute of a profile.
+      required:
+        - attribute
+        - action
+        - source_id
+        - source_name
+        - changed_at
+      properties:
+        attribute:
+          type: string
+          description: |
+            The profile schema attribute that changed, by its CDS name.
+            A complex attribute is one entry; its sub-attributes are not listed apart.
+          example: traits.email
+        action:
+          type: string
+          enum: [SET, REMOVED, MERGED]
+          description: |
+            `SET` when the attribute was added or got a new value, `REMOVED` when it was taken
+            away, `MERGED` when a merge of profiles kept its value (the entry names the source of
+            that value).
+          example: SET
+        source_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: The source that made the change, `null` for a call without `?source=`.
+          example: 3f6c2a1e-8b4d-4c7a-9e2f-1d5b6a7c8e90
+        source_name:
+          type: string
+          nullable: true
+          description: The source's name at the time of the change. Kept after the source is deleted.
+          example: CRM
+        changed_at:
+          type: string
+          format: date-time
+          example: '2026-11-27T09:15:00Z'
+
     ConsentCategoryRequest:
       type: object
       required:
@@ -2781,14 +3757,6 @@ components:
           minimum: 1
           description: Days between two cleanups of the temporary profiles of the organization. The default is 30.
 
-    AdminConfigSync:
-      type: object
-      description: The CDS enable setting that the identity provider sends. Other fields are rejected.
-      required: [cds_enabled]
-      additionalProperties: false
-      properties:
-        cds_enabled:
-          type: boolean
     AdminConfigUpdate:
       type: object
       description: Fields that are not listed here are rejected. Only the fields that are sent change.
