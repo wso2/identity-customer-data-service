@@ -18,14 +18,14 @@ Authorization: Basic <admin credentials>
 ```json
 {
   "event": "POST_ADD_EXTERNAL_CLAIM",
-  "orgId": "carbon.super"
+  "orgHandle": "carbon.super"
 }
 ```
 
 | Field | Description |
 |---|---|
 | `event` | The IS event type (see below) |
-| `orgId` | The organisation whose schema should be re-synced |
+| `orgHandle` | The organisation whose schema should be re-synced |
 
 ---
 
@@ -46,8 +46,8 @@ All events result in the same action: a full re-sync of the org's schema from IS
 ## How schema sync works
 
 1. IS fires a schema event to the CDD sync endpoint
-2. CDD enqueues a `ProfileSchemaSync` job (containing `orgId` and `event`) onto the `SchemaSyncQueue`
-3. The schema sync worker picks up the job and calls `SyncProfileSchema(orgId)`
+2. CDD enqueues a `ProfileSchemaSync` job (containing `orgHandle` and `event`) onto the `SchemaSyncQueue`
+3. The schema sync worker picks up the job, resolves `orgHandle` to the organisation, and calls `SyncProfileSchema` with the organisation's ID
 4. `SyncProfileSchema` fetches the current claim dialects from IS via the Identity Client and reconciles them with the locally stored schema attributes for the org
 5. New attributes are added, changed attributes are updated, removed attributes are deleted
 
