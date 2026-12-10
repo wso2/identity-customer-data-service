@@ -360,3 +360,15 @@ onboarding paths, configuring CDD, switching it on in the Identity Server,
 running it as a service, and certificates.
 
 ---
+
+## 🔒 Security Scanning
+
+The repository includes automated security scanning workflows to ensure code quality and security:
+
+- **FOSSA SCA Scan** - Software Composition Analysis for dependency vulnerabilities
+- **CodeQL Analysis** - Static code analysis for security vulnerabilities  
+- **Trivy Security Scan** - Comprehensive security scanning
+
+For detailed information about security scanning, see [Security Scanning Documentation](docs/SECURITY_SCANNING.md).
+
+---
