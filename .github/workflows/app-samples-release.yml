@@ -1,0 +1,138 @@
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+name: App Samples Release Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: 'Mark the release as a pre-release'
+        type: boolean
+        default: true
+      dry_run:
+        description: 'Build and upload artifacts without publishing a release'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      tag: ${{ steps.package.outputs.tag }}
+      zip: ${{ steps.package.outputs.zip }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build
+        working-directory: samples/apps/wayfinder-sample
+        run: |
+          npm ci
+          npm run build
+
+      - name: Package Wayfinder
+        id: package
+        shell: bash
+        run: |
+          version=$(git show HEAD:samples/apps/wayfinder-sample/package.json | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version")
+          tag="wayfinder-sample-v$version"
+          zip=$(distribution/package-app-sample.sh wayfinder-sample target/dist "$GITHUB_REPOSITORY" "$tag")
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "zip=$(basename "$zip")"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload package
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.tag }}-${{ github.run_attempt }}
+          path: target/dist/
+          if-no-files-found: error
+
+  publish:
+    if: ${{ !inputs.dry_run }}
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: ${{ needs.build.outputs.tag }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Download package
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: target/dist
+          merge-multiple: true
+
+      - name: Ensure release tag
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          tag_ref="refs/tags/$TAG"
+          existing_tag=$(git ls-remote --refs origin "$tag_ref")
+          if [[ -n "$existing_tag" ]]; then
+            # A failed publication can be retried against the same commit.
+            git fetch --depth=1 --no-tags origin "$tag_ref"
+            tagged_commit=$(git rev-parse 'FETCH_HEAD^{commit}')
+            if [[ "$tagged_commit" != "$GITHUB_SHA" ]]; then
+              echo "$TAG points to $tagged_commit, expected $GITHUB_SHA" >&2
+              exit 1
+            fi
+          else
+            git config user.name "wso2-iam-bot"
+            git config user.email "wso2-iam-bot@users.noreply.github.com"
+            git tag -a "$TAG" "$GITHUB_SHA" -m "Release $TAG"
+            git push origin "$tag_ref:$tag_ref"
+          fi
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          name: Wayfinder sample v${{ needs.build.outputs.version }}
+          prerelease: ${{ inputs.prerelease }}
+          make_latest: false
+          body: |
+            Wayfinder shows how Customer Data Directory unifies a guest profile with a visitor's account at sign-in.
+
+            Download and extract `${{ needs.build.outputs.zip }}`, then follow `README.md` to configure and run the sample.
+          fail_on_unmatched_files: true
+          files: |
+            target/dist/${{ needs.build.outputs.zip }}
+            target/dist/${{ needs.build.outputs.zip }}.sha256
+            target/dist/${{ needs.build.outputs.zip }}.md5
