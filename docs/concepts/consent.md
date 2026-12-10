@@ -34,7 +34,7 @@ All attributes — `traits`, `identity_attributes`, and `application_data` — a
 
 `category_identifier` is always server-generated — any value supplied by the caller is ignored.
 
-**GET response format** (after creation):
+**GET response format** (after creation). The response also carries `destinations` when it was set:
 
 ```json
 {
@@ -54,6 +54,7 @@ All attributes — `traits`, `identity_attributes`, and `application_data` — a
 
 **Validation at write time:**
 
+- `category_name` and `purpose` are required. `category_name` has at most 255 characters. `purpose` is one of `profiling`, `personalization` or `destination`. A request that breaks these rules, or reuses an existing name, is rejected.
 - Every `attribute_name` is looked up in the org's `profile_schema`. If not found the request is rejected with `400`.
 - `scope` is derived automatically from the attribute name prefix (`traits.*`, `identity_attributes.*`, `application_data.*`) — never supplied by the caller.
 - For `applicationData` attributes, `application_identifier` is required and **must match** the `application_identifier` stored in `profile_schema` for that attribute. A missing or mismatched value is rejected with `400`.
@@ -111,8 +112,8 @@ Every org has a built-in consent category called **Identity Data** that is autom
 
 **Properties of mandatory categories:**
 
-- Always included in consent filtering — no `profile_consents` record is required
-- Cannot be deleted or updated via the API (`403 Forbidden`)
+- Always included in consent filtering — no `profile_consents` record is required (and none is stored)
+- Cannot be deleted or updated via the API (`403`, `CDS-14006`)
 - Cannot have consent revoked per profile (`403 Forbidden`)
 - Visible via `GET /consent-categories` with `"is_mandatory": true`
 
@@ -155,14 +156,6 @@ application that records the consent of the user, and not to every application t
 Server lists these scopes under the API resource "Customer Data Service profile management API", next to the
 profile scopes.
 
-> **Upgrade.** Before this change, the consent calls used the profile view and update scopes. After the upgrade:
-> - Add the `profile_consent:*` and `org:profile_consent:*` entries of the shipped
->   `repository/conf/deployment.yaml` to a `deployment.yaml` that you keep from an earlier release. Without them,
->   CDD refuses every consent call.
-> - Use an Identity Server release that defines the consent scopes.
-> - Authorize the new scopes of the profile management API resource to each application that reads or records
->   consents, and add them to its token request.
-
 ### Example — reading a profile's consents
 
 ```
@@ -171,13 +164,12 @@ GET /t/acme/cds/api/v1/profiles/p-001/consents
 
 ```json
 [
-  { "category_identifier": "<identity-data UUID>", "is_consented": true,  "consented_at": "2026-01-10T08:00:00Z" },
   { "category_identifier": "<marketing UUID>",     "is_consented": true,  "consented_at": "2026-01-10T08:00:00Z" },
   { "category_identifier": "<analytics UUID>",     "is_consented": false, "consented_at": "2026-02-01T14:30:00Z" }
 ]
 ```
 
-> The mandatory Identity Data category always appears as consented — it cannot be revoked.
+> The list holds the consents recorded for the profile. Mandatory categories such as Identity Data are not listed: they always apply and cannot be revoked. A new profile returns `[]`.
 
 ### Example — updating a profile's consents
 
@@ -192,7 +184,9 @@ PUT /t/acme/cds/api/v1/profiles/p-001/consents
 ]
 ```
 
-This replaces all non-mandatory consent records. Mandatory categories must not be included.
+This deletes every consent record of the profile and stores the records in the request. A category that the organization does not define is rejected with a `400` (`CDS-14001`), and a mandatory category with a `403` (`CDS-14006`).
+
+When a profile is deleted, its consent records are deleted with it. Deleting a consent category deletes every profile's consent records for it.
 
 ---
 
@@ -204,7 +198,10 @@ When fetching a profile, third-party apps always receive a consent-filtered resp
 GET /t/{orgHandle}/cds/api/v1/profiles/{profileId}
 GET /t/{orgHandle}/cds/api/v1/profiles/{profileId}?consentCategoryId=<marketing UUID>
 GET /t/{orgHandle}/cds/api/v1/profiles/{profileId}?consentCategoryId=<marketing UUID>&consentCategoryId=<analytics UUID>
+GET /t/{orgHandle}/cds/api/v1/profiles/{profileId}?consentCategoryId=<marketing UUID>,<analytics UUID>
 ```
+
+Repeat `consentCategoryId` or separate the IDs with commas.
 
 ### Behaviour by caller and consentCategoryId
 
@@ -215,6 +212,8 @@ GET /t/{orgHandle}/cds/api/v1/profiles/{profileId}?consentCategoryId=<marketing 
 | Regular app | yes, user has consented | Identity data fields + attributes from consented categories |
 | Regular app | yes, user has NOT consented | Identity data fields only (non-consented categories contribute nothing) |
 | Regular app | multiple consentCategoryIds | Identity data fields + **union** of attributes across all consented categories |
+
+A `consentCategoryId` that the organization does not define is ignored. `profile_id`, `user_id`, `meta`, `merged_to` and `merged_from` are always returned. A regular app gets only its own application data.
 
 ---
 
@@ -227,8 +226,10 @@ The org has three consent categories:
 | Identifier | Attributes |
 |---|---|
 | Identity Data *(mandatory)* | `email`, `phone`, `username` |
-| Marketing | `email`, `phone`, `age`, `last_purchase` (app: crm) |
+| Marketing | `email`, `phone`, `age`, `last_purchase` (app: `com.acme.crm`) |
 | Analytics | `email`, `age`, `last_login` |
+
+The calling application in every case is the CRM application, `com.acme.crm`, which is not listed in `system_applications`. A regular application only ever receives its own `application_data`.
 
 Profile `p-001` has the following consent records:
 
@@ -389,7 +390,15 @@ A `filter` or `fuzzyFilter` condition only selects a profile by a value the call
 | `application_data.<app>.<key>` | It matches, `<app>` is the calling app, and the profile has consented to share `<key>`. |
 | `application_data.<key>` | Treated as `application_data.<calling app>.<key>`. |
 
-A profile left out by these rules is dropped from the page, so a page can hold fewer profiles than `page_size` while `next_cursor` still points past it.
+For a `filter` search these rules are applied before paging, so pages and cursors hold only profiles the caller may read. A `fuzzyFilter` search, which has no cursors, can return fewer profiles than `page_size`.
+
+---
+
+## Consent and merged profiles
+
+Consent records stay with the profile they were recorded on. When two profiles merge, their consent records are not moved or combined.
+
+Reading a profile that has merged into another returns the data of the profile it merged into, filtered by the consent records of the profile ID that was read. Record consent on the profile ID that the application reads.
 
 ---
 

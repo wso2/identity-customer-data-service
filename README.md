@@ -1,5 +1,5 @@
 # identity-customer-data-service
-Lightweight, extensible Customer Data Server built to power personalized experiences through unified user profiles and behavior insights.
+Lightweight, extensible Customer Data Directory (CDD) built to power personalized experiences through unified user profiles and behavior insights.
 
 # ⚡ Quickstart
 
@@ -7,91 +7,79 @@ Lightweight, extensible Customer Data Server built to power personalized experie
 
 - Go 1.26+
 - cURL
-- Docker — only if you run CDD on PostgreSQL or ActiveMQ. The inbuilt database
-  and the in-memory queue need nothing extra.
+- Docker — only if you run CDD on an external database or ActiveMQ. The inbuilt
+  database and the in-memory queue need nothing extra.
 
 ---
 ### 🛠️ Configuration Steps
 
-1. Register an M2M Application
-    - Go to Identity Server Console.
-    - Create a Machine-to-Machine application.
-    - Under **Api Resources** section:
-        - Subscribe to Claim Management APIs.
-    - Under **Protocol** section
-        - Copy the Client ID and Client Secret.
-        - Select JWT as Access Token type.
-        - Add "iam-cds" to the Audience.
+1. Set up CDD and the Identity Server
+    - Follow [Local Development Setup](docs/guides/local-development.md), which builds a pack from
+      your checkout, or [On-Premises Installation](docs/guides/on-prem-installation.md).
+    - CDD needs no application of its own in the Identity Server: as each organization enables CDD,
+      the Identity Server creates the client credentials CDD uses for it. See
+      [Service Credentials](docs/guides/service-credentials.md).
 
-2. Create an Admin user
-    - Go to Identity Server Console .
-    - Navigate to User Management section --> Users.
-    - Create the user. Copy username and password
-    - Navigate to Console Settings
-        - Add administrator
+2. Set the sync password
+    - `AUTH_SERVER_ADMIN_PASSWORD` is the password the Identity Server presents on the CDD sync
+      endpoints. It must equal `admin_password` in the `[customer_data_service]` block of the
+      Identity Server's `deployment.toml`. It is a shared secret that CDD checks itself, not the
+      password of an Identity Server user.
 
-3. Create the Environment File
-    - Create a **dev.env** file under conf/repository/config/:
-        - paste the Client secret copied
+3. Create the environment file
+    - In a pack, fill in `repository/conf/secrets.env`; `cdd start` reads it.
+    - When you run the server from source, it loads every `config/*.env` file relative to the
+      working directory instead. From the repository root, create **config/dev.env**:
       ```bash
          ENV=dev
          LOG_LEVEL=DEBUG
-         AUTH_SERVER_CLIENT_SECRET=<your_client_secret>
-         AUTH_SERVER_ADMIN_PASSWORD=<your_admin_password>
+         SERVICE_CREDENTIALS_ENCRYPTION_KEY=<openssl rand -base64 32>
+         AUTH_SERVER_ADMIN_PASSWORD=<the admin_password of the Identity Server>
       ```
-   > A single application serves a single tenant, because an Identity Server OAuth
-   > client can only authenticate at the token endpoint of the tenant it belongs to.
-   > To have the Identity Server create one per organization instead, as each enables
-   > CDD, see [Service Credentials](docs/guides/service-credentials.md).
+      Add `DB_PASSWORD` or `BROKER_PASSWORD` only with an external database or a message broker.
 
-4. Create Application that you want to use to access these APIs from
-    - Register applications you want to integrate with the CDD.
-    - Subscribe to required APIs from **API Resources** section:
-        - Profiles
-        - Profile Schema
-        - Unification Rules
-        - Consent Management
+4. Create an application to call the APIs from
+    - Register an M2M application for your backend. Use a separate M2M application for
+      administration (profile attributes, unification rules, consent categories, settings), and
+      don't give those scopes to the application your customer-facing backend uses.
+    - Under **API Authorization**, authorize the API resources you need:
 
-5. Obtain token against the application
-    - Include required scopes for your use case.
-    - required_scopes:
-        - profile:create: "internal_cds_profile_create"
-        - profile:update: "internal_cds_profile_update"
-        - profile:view: "internal_cds_profile_view"
-        - profile:delete: "internal_cds_profile_delete"
+      | API resource | Scopes |
+      |---|---|
+      | Customer Data Service profile management API | `internal_cds_profile_view`, `internal_cds_profile_create`, `internal_cds_profile_update`, `internal_cds_profile_delete`, `internal_cds_profile_link`, `internal_cds_profile_consent_view`, `internal_cds_profile_consent_update` |
+      | Customer Data Service profile schema attribute management API | `internal_cds_profile_schema_view`, `internal_cds_profile_schema_create`, `internal_cds_profile_schema_update`, `internal_cds_profile_schema_delete`, `internal_cds_profile_schema_share_view`, `internal_cds_profile_schema_share_update` |
+      | Customer Data Service profile unification rule management API | `internal_cds_unification_rule_view`, `internal_cds_unification_rule_create`, `internal_cds_unification_rule_update`, `internal_cds_unification_rule_delete`, `internal_cds_unification_rule_share_view`, `internal_cds_unification_rule_share_update` |
+      | Customer Data Service config management API | `internal_cds_admin_config_view`, `internal_cds_admin_config_update` |
+      | Customer Data Service identity resolution API | `internal_cds_identity_resolution_view`, `internal_cds_identity_resolution_update` |
+      | Customer Data Service consent category management API | `internal_cds_consent_category_view`, `internal_cds_consent_category_create`, `internal_cds_consent_category_update`, `internal_cds_consent_category_delete` |
+      | Customer Data Service organization management API | `internal_cds_organization_view`, `internal_cds_organization_update` |
 
-        - profile_consent:view: "internal_cds_profile_consent_view"
-        - profile_consent:update: "internal_cds_profile_consent_update"
+      In a child organization, each operation needs the matching `internal_org_cds_*` scope,
+      held by the API resources whose names end with **(organization)**. A child organization
+      can read, but not change, settings, profile attributes and unification rules. See
+      [Organizations](docs/concepts/organizations.md).
+    - Under **Protocol**, set the access token type to **JWT** and add `iam-cds` to the
+      **Audience**. CDD accepts only JWT access tokens issued for the organization with
+      `iam-cds` in their audience; only the Console calls it with an opaque token.
 
-        - unification_rules:view: "internal_cds_unification_rule_view"
-        - unification_rules:create: "internal_cds_unification_rule_create"
-        - unification_rules:update: "internal_cds_unification_rule_update"
-        - unification_rules:delete: "internal_cds_unification_rule_delete"
-
-        - profile_schema:view: "internal_cds_profile_schema_view"
-        - profile_schema:create: "internal_cds_profile_schema_create"
-        - profile_schema:update: "internal_cds_profile_schema_update"
-        - profile_schema:delete: "internal_cds_profile_schema_delete"
-
-        - consent_category:view: "internal_cds_consent_category_view"
-        - consent_category:create: "internal_cds_consent_category_create"
-        - consent_category:update: "internal_cds_consent_category_update"
-        - consent_category:delete: "internal_cds_consent_category_delete"
+5. Obtain a token for the application
+    - Request the scopes your use case needs.
+    - A token that is not such a JWT gets a 401 (`CDS-10002`). A valid token without the scope
+      an operation needs gets a 403 (`CDS-10003`).
 
 🎯 Include only the scopes you need in your token request.
 
 ```bash
-`curl --location 'https://localhost:9443/oauth2/token' \
+curl --location 'https://localhost:9443/oauth2/token' \
 --header 'Authorization: Basic <Base64Encoded(CLIENT_ID:CLIENT_SECRET)>' \
 --header 'Content-Type: application/x-www-form-urlencoded' \
 --data-urlencode 'grant_type=client_credentials' \
---data-urlencode 'scope=internal_cds_profile_update internal_cds_profile_delete internal_cds_profile_view internal_cds_profile_create '`
+--data-urlencode 'scope=internal_cds_profile_update internal_cds_profile_delete internal_cds_profile_view internal_cds_profile_create'
 ```
 
-6. Use the token obtained from token request call in Authorization header when calling CDM APIs.
+6. Use the token obtained from token request call in Authorization header when calling CDD APIs.
 
-`Authorization: Bearer <access_token>
-`
+`Authorization: Bearer <access_token>`
 
 ---
 
@@ -108,7 +96,7 @@ docker run -d -p 61613:61613 --name activemq \
   rmohr/activemq
 ```
 
-Set `BROKER_PASSWORD` in your `dev.env` and update `deployment.yaml`:
+Set `BROKER_PASSWORD` in your `secrets.env` and update `deployment.yaml`:
 
 ```yaml
 message_queue:
@@ -146,8 +134,9 @@ datasource:
   type: "sqlite"
 ```
 
-Leaving `datasource.type` out selects the inbuilt database as well. The shipped
-`deployment.yaml` sets `postgres` explicitly, so edit it to switch.
+Leaving `datasource.type` out selects the inbuilt database as well. The pack's
+`deployment.yaml` sets `sqlite`. The development `deployment.yaml` in this repository
+(`config/repository/conf/`) sets `postgres` explicitly, so edit it to switch.
 
 The database lives at `repository/database/cds.db`, relative to the CDD home
 directory. Set `datasource.sqlite.path` to put it elsewhere.
@@ -156,7 +145,7 @@ The inbuilt database is a single file written by a single process. Use PostgreSQ
 instead when you need any of the following:
 
 - More than one CDD instance against the same data. SQLite is not shared storage,
-  so more than one replica requires PostgreSQL.
+  so more than one replica requires an external database.
 - Trigram-accelerated `co` (contains) and `sw` (starts with) profile filters.
   These work on the inbuilt database but scan the table, since SQLite has no
   `pg_trgm` or GIN indexes.
@@ -174,13 +163,15 @@ docker run -d -p 5432:5432 --name postgres \
   postgres
 ```
 
-Apply the schema:
+Apply the schema. It creates the `pg_trgm` extension, so the user that applies it
+needs permission to create extensions, or a database administrator creates the
+extension first:
 
 ```bash
 docker exec -i postgres psql -U cdsuser -d cdsdb < dbscripts/postgres.sql
 ```
 
-Set `DB_PASSWORD=cdspwd` in your `dev.env`, and point the datasource at it:
+Set `DB_PASSWORD=cdspwd` in your `secrets.env`, and point the datasource at it:
 
 ```yaml
 datasource:
@@ -228,7 +219,7 @@ datasource:
 the same names as `datasource.postgres`.
 
 Two behaviors differ from PostgreSQL. The schema uses a binary collation, so
-matching is case-sensitive everywhere, including the `co`, `sw` and `ew` filters. And
+matching is case-sensitive everywhere, including the `co` and `sw` filters. And
 `blocking_keys` is not partitioned, because MySQL does not allow a foreign key on a
 partitioned table.
 

@@ -7,9 +7,11 @@ When claim definitions change in Identity Server, CDD must update its local prof
 ## Endpoint
 
 ```
-POST /t/{org-handle}/cds/api/v1/profile-schema/sync
+POST /t/<org-handle>/cds/api/v1/profile-schema/sync
 Authorization: Basic <admin credentials>
 ```
+
+The endpoint is served on the sync port (`sync.addr`, 8901 in the pack) only. The public port answers `404` for it.
 
 ---
 
@@ -25,7 +27,7 @@ Authorization: Basic <admin credentials>
 | Field | Description |
 |---|---|
 | `event` | The IS event type (see below) |
-| `orgHandle` | The handle of the organisation whose schema should be re-synced. The organisation comes from this field, not from the path |
+| `orgHandle` | The handle of the organisation whose schema should be re-synced. Required. The organisation comes from this field, not from the path. |
 
 ---
 
@@ -46,12 +48,14 @@ All events result in the same action: a full re-sync of the org's schema from IS
 ## How schema sync works
 
 1. IS fires a schema event to the CDD sync endpoint
-2. CDD enqueues a `ProfileSchemaSync` job (containing `orgId` and `event`) onto the `SchemaSyncQueue`
-3. The schema sync worker picks up the job and calls `SyncProfileSchema(orgId)`
+2. CDD enqueues a `ProfileSchemaSync` job (containing `orgHandle` and `event`) onto the `SchemaSyncQueue`
+3. The schema sync worker picks up the job and calls `SyncProfileSchema` for the organisation
 4. `SyncProfileSchema` fetches the current claim dialects from IS via the Identity Client and reconciles them with the locally stored schema attributes for the org
 5. New attributes are added, changed attributes are updated, removed attributes are deleted
 
 ### Claims that are not identity attributes
+
+CDD reads only the SCIM 2.0 claim dialects of IS (`urn:ietf:` and `urn:scim:` dialects, without the SCIM core 1.0 dialect `urn:scim:schemas:core:1.0`).
 
 The identity provider adapter decides which claims become identity attributes. For WSO2 IS:
 
@@ -60,13 +64,13 @@ The identity provider adapter decides which claims become identity attributes. F
 
 A claim that is left out is deleted from the schema on the next sync, as a claim that IS no longer reports is (see below). The same claims are left out of the profiles in [IS sync](is-sync.md).
 
-The sync is **best-effort** — if it fails, an error is logged but the HTTP response to IS is not affected. IS will retry on the next relevant claim change.
+The sync itself is **best-effort**: CDD answers `200` before the worker runs. If the worker fails, it logs an error and the HTTP response to IS is not affected. IS will retry on the next relevant claim change.
 
 ---
 
 ## Initial sync
 
-When CDD is first enabled for an organisation (`cds_enabled` config flag), an initial schema sync is triggered automatically to bootstrap the local schema from the current IS claim state. The `initial_schema_sync_done` config flag is set once this completes successfully.
+When CDD is first enabled for an organisation (`cds_enabled` config flag), the config update runs an initial schema sync to bootstrap the local schema from the current IS claim state. The sync runs inside the config request, not through the queue. CDD then seeds the default `Identity Data` consent category and sets the `initial_schema_sync_done` config flag. If the sync fails, the config update fails.
 
 ---
 

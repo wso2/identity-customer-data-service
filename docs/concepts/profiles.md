@@ -9,12 +9,14 @@ A **profile** is the central entity in CDD. It represents a single person's coll
 | Field | Description |
 |---|---|
 | `profile_id` | System-generated UUID. Immutable. |
-| `user_id` | The user's ID from Identity Server. Empty on anonymous profiles. Write-once once set. |
+| `user_id` | The user's ID from Identity Server. Absent on anonymous profiles. Write-once once set. |
+| `anonymous_profile_tracker` | The value of the `cds_profile` cookie. Returned when the profile is created. |
 | `identity_attributes` | Attributes sourced from the identity system (e.g. email, phone, name). Keyed by attribute name. On a permanent profile the identity provider is the source of truth: clients cannot change them. |
 | `traits` | Behavioural or preference data (e.g. preferred language, segment tags). |
 | `application_data` | Per-application data, keyed by application identifier. |
 | `meta.created_at` | When the profile was created. Read-only. |
 | `meta.updated_at` | When the profile was last modified. Read-only. |
+| `meta.location` | The URL of the profile in the CDD API. Read-only. |
 | `merged_from` | References to profiles that were unified into this one via unification rules. |
 | `merged_to` | Set on child profiles — points to the master profile they were merged into. |
 
@@ -30,6 +32,15 @@ identifier, and **one application never sees another's**.
 own entry. The caller is the application the access token was issued to,
 identified as `application_identifier_type` in `deployment.yaml` says — the
 Identity Server application ID (`app_id`, the default) or its OAuth client ID.
+Unless the caller is listed in `system_applications`, that entry is also filtered
+by consent: an attribute is returned only when a requested `consentCategoryId`
+covers it and the profile has consented. See
+[Consent](consent.md#consent-scoped-profile-fetch).
+
+An application can write its own application data only after an
+`application_data` attribute is defined for it in the schema: defining the
+first one is what records the application. Until then, a write of its own data
+is refused with a 403 (`CDS-10003`), as a write of another application's data is.
 
 Applications an organization lists in `system_applications`, in its
 configuration (`PATCH /config`), are trusted to read across applications: they
@@ -56,7 +67,7 @@ Profiles are either **temporary** (anonymous) or **permanent** (identified).
 - Acts as the master record for that identity
 - May have one or more temporary profiles merged into it over time
 - The identity provider is the source of truth for its `identity_attributes`. A `PATCH` that changes them is rejected with `CDS-11018`. When an anonymous profile joins it, the anonymous identity attributes only fill those it has no value for.
-- `POST /profiles/link` links an anonymous profile to a user. When the user has no permanent profile, CDS reads the user from the identity provider and makes the anonymous profile the permanent profile of the user with the user's attributes. It rejects a `user_id` that the identity provider does not have with `CDS-11019`. It fails with a 500 when it cannot read the user from the identity provider.
+- `POST /profiles/link` links an anonymous profile to a user. When the user has no permanent profile, CDD reads the user from the identity provider and makes the anonymous profile the permanent profile of the user with the user's attributes. It rejects a `user_id` that the identity provider does not have with `CDS-11019`, and a profile that is already linked to a different user with `409 CDS-11017`. It fails with a 500 when it cannot read the user from the identity provider.
 
 ---
 
@@ -76,12 +87,16 @@ userId attached to temp profile
 Unification worker detects two profiles with same userId
       │
       ├── No existing permanent profile → temp profile promoted to permanent
+      │   (done at sign-in, when CDD reads the user from the identity provider)
       │
       └── Existing permanent profile found → temp profile merged in as child
                 │
                 ▼
             master profile updated with merged data
             temp profile marked as child (merged_to set)
+
+Two temporary profiles that match each other (no userId) are merged under a new
+temporary master profile, which has no user_id and holds both as children.
                 │
                 │  (SESSION_TERMINATE or SESSION_EXPIRE event)
                 ▼
@@ -101,7 +116,7 @@ The `profile_cookies` table maps a `cookie_id` (the value of the `cds_profile` b
 
 ### The browser cookie
 
-CDD sets the `cds_profile` cookie in its response to `POST /profiles` when it creates an anonymous profile:
+CDD sets the `cds_profile` cookie in its response to `POST /profiles` when it creates an anonymous profile. When the request carries an active `cds_profile` cookie, CDD returns that profile and sets the cookie again:
 
 ```
 Set-Cookie: cds_profile=<cookie_id>; Path=/; Domain=<auth_server.cookieDomain>; HttpOnly; Secure; SameSite=Lax

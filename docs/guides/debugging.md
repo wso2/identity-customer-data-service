@@ -8,14 +8,15 @@ and variables then work.
 | Port | What |
 |---|---|
 | 2345 | Delve, on `127.0.0.1` only, when started with `--debug 2345`. The debugger attaches here. |
-| 8900 | CDD |
+| 8900 | CDD, the public APIs |
+| 8901 | CDD, the sync port that only the Identity Server calls |
 | 9443 | Identity Server and the Console |
 
 ## Prerequisites
 
 - Go. The first start in this mode uses it to set up Delve; see below.
 - The CDD source at the version of the pack, so that the lines match:
-  `git checkout v<version>`, for example `v1.0.0-beta`.
+  `git checkout v<version>`, for example `v1.0.0-RC1`.
 - VS Code with the Go extension (`golang.go`), or GoLand.
 - macOS: the Xcode Command Line Tools. If macOS asks for your password when Delve starts,
   `sudo DevToolsSecurity -enable` stops the prompt.
@@ -30,8 +31,8 @@ bin/start.sh --debug 2345       # bin\start.bat --debug 2345 on Windows
   the Delve version CDD pins with `go install`, and keeps it in `<CDD_HOME>/tools`. This takes up to
   a minute, and later starts reuse it. Go fetches the source through the Go module proxy and checks
   it against the checksum database.
-- A Delve that is already installed is used instead: one on `PATH`, or in Go's bin directory
-  (`GOBIN`, or `~/go/bin`), where `go install` puts it.
+- CDD looks for Delve in this order: on `PATH`, in `<CDD_HOME>/tools`, then in Go's bin directory
+  (`GOBIN`, or `~/go/bin`), where `go install` puts it. It sets one up only when none is found.
 - CDD starts at once and does not wait for a debugger.
 - It runs in the foreground, as usual. Ctrl+C stops Delve and CDD together, also while a debugger
   is attached or CDD is paused at a breakpoint. CDD does not go through its graceful shutdown.

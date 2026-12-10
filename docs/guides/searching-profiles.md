@@ -45,9 +45,18 @@ does not fail, it returns an empty page.
 | `co` | contains |
 | `sw` | starts with |
 
+Any other operator, such as `ne`, is a 400 (`CDS-11010`). On SQLite and
+PostgreSQL, `eq` is case-sensitive while `co` and `sw` ignore case; on MySQL,
+SQL Server and Oracle it depends on the database collation.
+
 Repeat `filter`, or join conditions with ` and `, to require several at once.
 
-Results come a page at a time: `page_size` (default 5, at most 200), and
+With `fuzzyFilter` (see below), `filter` also accepts `ew` (ends with), and an
+unsupported operator is ignored rather than rejected.
+
+You can also filter on `user_id` and `profile_id`, for example `user_id sw jane`.
+
+Results come newest first, a page at a time: `page_size` (default 5, at most 200; a larger value is treated as 200, and `0` returns an empty page), and
 `next_cursor` / `previous_cursor` in the response to move between pages.
 
 ---
@@ -70,13 +79,13 @@ scored, highest score first:
       "profile_id": "e8bf7337-4049-4d92-9545-711894ab2af3",
       "meta": { "...": "..." },
       "match_score": 1.0,
-      "score_breakdown": { "name": 1.0 }
+      "score_breakdown": { "traits.name": 1.0 }
     },
     {
       "profile_id": "40497337-e8bf-4d92-9545-711894ab2af3",
       "meta": { "...": "..." },
       "match_score": 0.9429,
-      "score_breakdown": { "name": 0.9429 }
+      "score_breakdown": { "traits.name": 0.9429 }
     }
   ]
 }
@@ -96,14 +105,23 @@ same way:
    ```
 
 2. **Have a unification rule for each attribute you search on**, with the
-   `unification_method` `fuzzy`. An attribute no rule names is not searched,
-   and the rule's `attribute_type` — `NAME`, `EMAIL`, `PHONE`, `LOCATION`,
+   `unification_method` `fuzzy`. An attribute no active rule names is not
+   searched. A `deterministic` rule finds only values that are equal once its
+   `attribute_type` normalizes them (case of a unique identifier, formatting of
+   a phone number), not similar ones. The rule's `attribute_type` — `NAME`, `EMAIL`, `PHONE`, `LOCATION`,
    `FUZZY_STRING` — decides how two values are compared. See
    [Unification Rules](../concepts/unification-rules.md) and
    [how values are compared](../concepts/how-unification-works.md#comparing-two-values).
 
-`threshold` sets the lowest score returned. Leave it out and the organization's
-`manual_review_threshold` (0.75 unless changed) is used.
+`threshold` sets the lowest score returned. Leave it out, or send `0` or less, and the organization's
+`manual_review_threshold` (0.75 unless changed) is used. A value above `1` is treated as `1`, and a value that is not a number returns a `400`.
+
+The operator in a `fuzzyFilter` condition is ignored: only the value is compared, as with `eq`. A fuzzy search returns at most `page_size` profiles and ignores `cursor`.
+
+`fuzzyFilter` always compares with `eq` and searches `identity_attributes` and
+`traits` only; a condition on `application_data` is ignored without an error.
+A fuzzy search returns one page of the best matches, `page_size` long, with no
+cursors: raise `page_size` to see more.
 
 A search only reports. It never merges profiles and never raises a review
 task, whatever the scores.
@@ -127,6 +145,8 @@ application listed in the organization's `system_applications` gets full
 profiles. Any other caller gets, for each profile, only its own application
 data and the attributes that profile has consented to share. Pass
 `consentCategoryId` as on a single fetch. A condition only selects a profile by
-a value the caller could read on it, so a page can hold fewer profiles than
+a value the caller could read on it. For a `filter` search this is applied before
+paging, so pages and cursors hold only profiles the caller may read. A
+`fuzzyFilter` search, which has no cursors, can return fewer profiles than
 `page_size`. See [Consent](../concepts/consent.md#profile-listing) and
 [Profiles](../concepts/profiles.md#application-data).

@@ -7,11 +7,15 @@ CDD receives lifecycle events from Identity Server (IS) via a webhook-style HTTP
 ## Endpoint
 
 ```
-POST /t/{org-handle}/cds/api/v1/profiles/sync
+POST /t/<org-handle>/cds/api/v1/profiles/sync
 Authorization: Basic <admin credentials>
 ```
 
+The endpoint is served on the sync port (`sync.addr`, 8901 in the pack) only. The public port answers `404` for it.
+
 All events use the same endpoint. The `event` field in the request body determines how CDD handles the payload.
+
+CDD refuses an event for an organisation for which CDD is not enabled with `400` (`CDS-16001`), and keeps nothing of it. Changes made in IS while CDD is disabled for the organisation are therefore not synced, also after CDD is enabled again.
 
 ---
 
@@ -87,8 +91,7 @@ permanent profile, CDD reads the user from IS:
 
 If IS cannot return the user, or the user belongs to a sub organization (CDD cannot read users there
 yet), CDD logs a warning and creates no permanent profile, so it never holds a profile with part of
-the attributes of a user. The next sign-in or claim update tries again. A link gets `CDS-11019` (404)
-when IS has no such user, and a 500 (`CDS-15117` in the log) when CDD cannot read the user. Each fetch adds IS
+the attributes of a user. The next sign-in or claim update tries again. Each fetch adds IS
 calls before IS gets the reply of CDD, or the application gets the reply of the link.
 
 ---
@@ -122,7 +125,7 @@ Fired when a user logs out, or when a session of the user is terminated.
 3. Verifies the cookie belongs to the profile (or one of its merged children)
 4. Deactivates the cookie (`is_active = false`)
 
-The cookie cleanup worker removes deactivated cookie records in batches after 24 hours.
+The cookie cleanup worker removes every deactivated cookie record at its next run, in batches. It runs every `cleanup.cookie.interval` seconds (24 hours in the pack).
 
 ---
 
@@ -145,7 +148,7 @@ linked to the user at the user's next sign-in from that browser.
 Fired when a user is deleted from IS.
 
 1. Looks up the profile by `userId`
-2. Soft-deletes the profile (`delete_profile = true`, `list_profile = false`)
+2. Deletes the profile, and its merged child profiles with it
 
 ---
 

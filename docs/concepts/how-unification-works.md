@@ -59,7 +59,7 @@ The exact key is the value reduced exactly as far as its matcher reduces it befo
 | `UNIQUE_ID` deterministic | `ABC-123` | `abc-123` |
 | `DATE` deterministic | `Jan 2, 2026` | `2026.01.02` |
 
-A deterministic rule writes the exact key and nothing else — LSH bands and phonetic codes would only gather values it can never score above zero. `DATE` and `UNIQUE_ID` normalise before keying because their matchers do, so `2026-01-02` and `Jan 2, 2026` meet.
+A deterministic rule writes the exact key and nothing else — LSH bands and phonetic codes would only gather values it can never score above zero. `DATE` and `UNIQUE_ID` normalise before keying because their matchers do, so `2026-01-02` and `Jan 2, 2026` meet. LSH bands are written only for a normalised value of at least four characters.
 
 Keys are looked up grouped by attribute **and** by key kind — exact, phonetic, LSH band, phone suffix — narrowest kind first, each group capped at 100 distinct profiles. A group matching more than that is skipped and logged: a value that common identifies nobody.
 
@@ -71,7 +71,7 @@ Each kind is queried separately because they do not share a selectivity. A phone
 
 `blocking_keys` is the largest table in the system. A profile writes one key per deterministic rule and several per fuzzy rule, so a tenant with five rules holds roughly twenty rows per profile — half a billion rows at twenty-five million profiles. Three things about its definition were chosen by measurement rather than taste, and the figures below are from a million-row table on PostgreSQL 14 after `ANALYZE`.
 
-**There is no surrogate key.** The table had a `key_id` UUID primary key that nothing referenced, while the natural key `(org_id, attribute_name, key_value, profile_id)` already identified a row. The surrogate cost its own column and its own index on every row — roughly 38 GB at the target size, for an identifier no query used. The natural key is now the primary key, and its column order matches the candidate lookup: equality on `org_id` and `attribute_name`, `IN` on `key_value`.
+**There is no surrogate key.** The natural key `(org_id, attribute_name, key_value, profile_id)` identifies a row, and a surrogate would cost its own column and its own index on every row — roughly 38 GB at the target size, for an identifier no query uses. The natural key is the primary key, and its column order matches the candidate lookup: equality on `org_id` and `attribute_name`, `IN` on `key_value`.
 
 **It is partitioned in two levels** — by `org_id`, and by `key_value` within each of those. Both single-key arrangements fail, in opposite ways:
 
@@ -108,11 +108,13 @@ normalised equality?   → 1.0
 otherwise              → type-specific algorithm
 ```
 
-`mode` comes from the rule, which is what lets the same comparator be exact for one rule and tolerant for another in the same evaluation.
+`mode` comes from the rule, which is what lets the same comparator be exact for one rule and tolerant for another in the same evaluation. Three types normalise before the `STRICT` stop, so a deterministic rule on them still compares the standard form: `DATE` and `UNIQUE_ID` always compare their normalised values, and `PHONE` compares digits only (`+94 77 123 4567` and `+94771234567` are equal under a deterministic rule; `077 123 4567` matches them only under a fuzzy one).
+
+`DATE`, `UNIQUE_ID` and `PHONE` are the exceptions to the `STRICT` stop. Their comparators always normalise first, so a `deterministic` rule on `DATE` still treats `2026-01-02` and `Jan 2, 2026` as equal, and a `deterministic` rule on `PHONE` compares digits only.
 
 | Type | Normalisation | Fuzzy algorithm |
 |---|---|---|
-| `EMAIL` | lowercase, trim | split at `@`; Levenshtein on the local part, Jaro-Winkler on the domain; score is the **lower of the two** |
+| `EMAIL` | lowercase, trim; drop a `+tag` before `@` and a trailing dot on the domain; drop dots before `@` for `gmail.com` and `googlemail.com` | split at `@`; Levenshtein on the local part, Jaro-Winkler on the domain; score is the **lower of the two** |
 | `NAME` | lowercase, strip punctuation, **sort tokens** | Jaro-Winkler; if Double Metaphone codes match exactly, floor at 0.9 |
 | `PHONE` | digits only | same subscriber → 1.0, otherwise 0 |
 | `LOCATION` | lowercase, trim | expand street abbreviations, then Jaccard over tokens |
@@ -121,9 +123,9 @@ otherwise              → type-specific algorithm
 | `UNIQUE_ID` | lowercase, trim | none — equal or 0 |
 | `PRIMITIVE_EXACT` | none | none — raw equality or 0 |
 
-Email takes the *minimum* of its two halves rather than the average: a perfect local part against a stranger's domain is not a near-match, so the weaker half governs. `NAME` sorts tokens first, so `John Smith` and `Smith John` are identical.
+Email takes the *minimum* of its two halves rather than the average: a perfect local part against a stranger's domain is not a near-match, so the weaker half governs. `NAME` sorts tokens first, so `John Smith` and `Smith John` are identical. When both names have the same number of parts, each pair of parts is compared and the weakest part sets the score, so a matching surname cannot carry a different given name: `Ivan Petrov` against `Ivana Petrov` scores 0.96, and `Jonathan Smith` against `Jonathon Smyth` scores 0.9. When exactly one part differs but still starts with the same letter, in a name of two or more parts, such as `Dmitri Ivanov` and `Dima Ivanov`, the score is held at 0.75 so the pair reaches review instead of dropping out. Names with a different number of parts are compared as whole strings.
 
-`PHONE` has no partial score: two numbers either name the same subscriber or they do not. Each number is read every way it can be written — with or without its country calling code, with a national trunk `0`, with `00` for `+` — and the two match when they share a national number and their countries do not contradict each other. So `+94 77 123 4567` and `077 123 4567` score 1.0, while `+94 77 123 4567` and `+94 70 123 4567` score 0 despite sharing their last seven digits. A phone rule never produces a borderline score, so a review task on a phone match comes from another rule objecting or from the number being shared too widely — never from two numbers merely looking alike. The 7-digit suffix is still a blocking key: it is a reasonable way to gather candidates, just not to decide between them.
+`PHONE` has no partial score: two numbers either name the same subscriber or they do not. Each number is read every way it can be written — with or without its country calling code, with a national trunk `0`, with `00` for `+` — and the two match when they share a national number and their countries do not contradict each other. So on a `fuzzy` rule `+94 77 123 4567` and `077 123 4567` score 1.0, while `+94 77 123 4567` and `+94 70 123 4567` score 0 despite sharing their last seven digits. A `deterministic` rule compares digits only, so it scores the first pair 0. A phone rule never produces a borderline score, so a review task on a phone match comes from another rule objecting or from the number being shared too widely — never from two numbers merely looking alike. The 7-digit suffix is still a blocking key: it is a reasonable way to gather candidates, just not to decide between them.
 
 A multi-valued attribute takes the best pair — every input value against every candidate value, highest wins. One matching email out of three is a match on that rule.
 
@@ -140,7 +142,7 @@ A rule produces a similarity score *and* a verdict. The verdict matters because 
 | `DISAGREE` | score ≤ `ScoreContradictionThreshold` (0.3) | Counts as contradicting evidence |
 | `UNKNOWN` | either side has no value, or holds a value that identifies nobody | Excluded entirely — never affects the score |
 
-`UNKNOWN` covers placeholders as well as absent values: role mailboxes (`noreply@`, `info@`), reserved domains (`example.com`), sentinel dates (`1970-01-01`), repeated-digit phone numbers and `N/A`-style text. Two profiles agreeing on one of those agree on nothing.
+`UNKNOWN` covers placeholders as well as absent values: role mailboxes (`noreply@`, `info@`), reserved domains (`example.com`), sentinel dates (`1970-01-01`), phone numbers of one repeated digit or of fewer than seven digits, names of a single character, and `N/A`-style text. Two profiles agreeing on one of those agree on nothing.
 
 ### Evidence strength
 
@@ -163,10 +165,10 @@ The score is **not an average**. Averaging made every rule's weight depend on ho
 |---|---|---|
 | 1 | **Evaluate** | Score every rule in its own mode. `UNKNOWN` rules take no further part. |
 | 2 | **Primary signal** | Walk rules in priority order; the first that `AGREE`s is the primary. Its score is the result — lower-priority rules cannot dilute it. |
-| 3 | **Decisive short-circuit** | A `UNIQUE_ID` agreeing exactly returns 1.0 immediately. So does *any* deterministic rule agreeing — at any priority — when the org's `deterministic_match_decisive` is on, which is the default. Steps 4–6 then never run. |
+| 3 | **Decisive short-circuit** | A `UNIQUE_ID` that is the primary signal and agrees exactly returns 1.0 immediately. So does *any* deterministic rule agreeing — at any priority — when the org's `deterministic_match_decisive` is on, which is the default. Steps 4–6 then never run. |
 | 4 | **Discriminating veto** | Any `mismatch_strength: HIGH` rule that `DISAGREE`s caps the score just below auto-merge. |
 | 5 | **Conflicting evidence** | If most other applicable rules `DISAGREE`, cap below auto-merge. |
-| 6 | **Lone-agreement gate** | A single agreeing rule may auto-merge only if it is `match_strength: HIGH`, or the top-priority rule whose evidence is not `LOW`, **and** the matched value is not already shared by ≥ `RarityCommonMinProfiles` profiles in the org. A sole configured rule is always top-priority, so priority alone cannot promote `LOW` evidence — otherwise an org whose only rule is a tolerant name match would merge *Ivan Petrov* into *Ivana Petrov* unattended. |
+| 6 | **Lone-agreement gate** | A single agreeing rule may auto-merge only if it is `match_strength: HIGH`, or the top-priority rule whose evidence is not `LOW`, **and** the matched value is not already shared by ≥ `RarityCommonMinProfiles` (50) profiles in the org. A sole configured rule is always top-priority, so priority alone cannot promote `LOW` evidence — otherwise an org whose only rule is a tolerant name match would merge *Ivan Petrov* into *Ivana Petrov* unattended. |
 
 Caps only ever downgrade `AUTO_MERGE` to `MANUAL_REVIEW`. They never suppress a match to `UNIQUE` — the primary signal still stands. If no rule agrees, the highest applicable score is returned, which is below the review threshold by construction.
 
@@ -186,7 +188,7 @@ A merge records the name of the rule that **decided** it, which is not always th
 
 Both thresholds are validated against each other, not only against 0 and 1: an organisation must keep `0.3 < manual_review_threshold <= auto_merge_threshold - 0.01`. The upper bound keeps the cap applied to a held-back match above the review threshold, so an objection downgrades a merge to a review task rather than suppressing the pair entirely. The lower bound matters because `manual_review_threshold` is also the bar a rule must clear to count as agreeing, so a value near the contradiction bar lets near-unrelated values become the primary signal.
 
-Whether the objections in steps 4–6 apply to a deterministic match at all is also per organisation: `deterministic_match_decisive` (default on) makes an exact match conclusive on its own, as it was before typed matching; turning it off lets the other rules send it to review instead. See [Unification Rules](unification-rules.md#letting-other-rules-object-deterministic_match_decisive).
+Whether the objections in steps 4–6 apply to a deterministic match at all is also per organisation: `deterministic_match_decisive` (default on) makes an exact match conclusive on its own; turning it off lets the other rules send it to review instead. See [Unification Rules](unification-rules.md#letting-other-rules-object-deterministic_match_decisive).
 
 ### Why a pair is in review
 
@@ -212,7 +214,7 @@ A review task does not return either number. It returns an **explanation**, reco
 | `AUTO_MERGE_DISABLED` | The pair scored for a merge, but the organisation has `auto_merge_enabled` off |
 | `REJECTION_RECONSIDERED` | An administrator rejected the pair before; names the rules that agree now and gives `previous_similarity` |
 | `AUTO_MERGE_FAILED` | The pair scored for a merge, but the merge could not be made |
-| `MERGED_WITH_ANOTHER_PROFILE` | Raised by earlier versions when the pair scored for a merge but the profile merged with another candidate in the same evaluation. One evaluation still merges once, but the new master is now evaluated again, so such a pair is merged then or held for one of the reasons above |
+| `MERGED_WITH_ANOTHER_PROFILE` | Not raised by the engine. A pair that scores for a merge while the profile merges with another candidate in the same evaluation is picked up when the new master is evaluated again, and is merged then or held for one of the reasons above |
 
 A reason is reported whenever its condition holds, not only when it was the one that lowered the score. *Marcus Delacroix* against *Marcus Delacroix* with different emails has a similarity of 1.0 and two reasons, `CONFLICTING_EVIDENCE` on the email rule and `WEAK_SOLE_EVIDENCE` on the name rule; either alone would have held it.
 
@@ -236,31 +238,20 @@ Rules: **P1** `email` (EMAIL, deterministic) · **P2** `dob` (DATE, deterministi
 |---|---|---|---|---|---|
 | 8 | Email agrees, DOB absent | 1.00 | — | **AUTO_MERGE** — the email agrees exactly, which is decisive | **AUTO_MERGE** — email is `match_strength: HIGH` and top priority |
 | 9 | Email agrees, DOB differs | 1.00 | 0.00 | **AUTO_MERGE** — the email decides before the DOB veto (step 4) is checked | **MANUAL_REVIEW** — DOB is `mismatch_strength: HIGH` → veto |
-| 10 | Email agrees but 300 profiles share it | 1.00 | — | **AUTO_MERGE** — the email decides before the rarity check (step 6) is reached | **MANUAL_REVIEW** — value too common to identify anyone |
+| 10 | Email agrees but 60 profiles share it | 1.00 | — | **AUTO_MERGE** — the email decides before the rarity check (step 6) is reached | **MANUAL_REVIEW** — value too common to identify anyone |
 | 11 | Both hold `noreply@example.com` | — | — | **UNIQUE** — placeholder reads as `UNKNOWN`, not as agreement | **UNIQUE** — same |
 
 Rows 9 and 10 are the reason to turn the setting off: while it is on, an exact match on any deterministic rule merges the pair even when a discriminating attribute contradicts it or the matched value is shared by many profiles. See [Unification Rules](unification-rules.md#letting-other-rules-object-deterministic_match_decisive).
-
-### Why the previous model was replaced
-
-With P1 `nic` deterministic and P2 `name` fuzzy, weights 2 and 1, the old weighted average divided by the total applicable weight:
-
-```
-NIC differs, name matches 0.95:   (0.0 × 2 + 0.95 × 1) / 3  =  0.32  →  UNIQUE
-NIC absent,  name matches 0.95:   (0.95 × 1) / 1            =  0.95  →  AUTO_MERGE
-```
-
-The same name evidence produced no action when the NICs contradicted, and an automatic merge when the NIC was simply missing — profiles merged more readily the less was known about them. Both rows are now `MANUAL_REVIEW`.
 
 ---
 
 ## Switching tolerant matching on and off
 
-`identity_resolution.fuzzy_matching_enabled` is on in the shipped `deployment.yaml`, and off when the key is absent, so a deployment that upgrades with its own configuration keeps matching as it did. It can be turned on or off on a running deployment. The schema is identical either way, so neither direction needs a migration — but the two are not symmetric.
+`identity_resolution.fuzzy_matching_enabled` is on in the shipped `deployment.yaml`, and off when the key is absent. It can be turned on or off on an existing deployment, with a restart of every instance. The schema is identical either way, so neither direction needs a migration — but the two are not symmetric.
 
-**Off** is immediate. A rule stored as `fuzzy` is read as exact everywhere: the worker, the synchronous search, the index backfill, and the options endpoint stops offering the method. The stored value is untouched, so switching back on restores what the operator configured rather than requiring the rules to be written again. Two residues, neither harmful: phonetic and LSH keys already written stay until each profile is next re-indexed, where they gather candidates that then score exactly — comparisons, not wrong answers — and review tasks raised while it was on stay in the queue to be answered.
+**Off** is immediate. A rule stored as `fuzzy` is read as exact everywhere: the worker, the synchronous search, the index backfill, and the options endpoint stops offering the method. A new `fuzzy` rule is rejected with a `400`, and so is any change to an existing `fuzzy` rule — turning it off or changing its priority included — unless the same `PATCH` sets `"unification_method": "deterministic"`; the rule can still be deleted. The stored value is untouched, so switching back on restores what the operator configured rather than requiring the rules to be written again. Two residues, neither harmful: phonetic and LSH keys already written stay until each profile is next re-indexed, where they gather candidates that then score exactly — comparisons, not wrong answers — and review tasks raised while it was on stay in the queue to be answered.
 
-**On needs a reindex.** Nothing tolerant was written while it was off, so blocking cannot reach any profile created or updated in that period, and tolerant matching quietly under-matches. Deactivating and reactivating each fuzzy rule rebuilds that attribute's keys across the organisation. Without that step, enabling the feature looks like it did nothing.
+**On needs a reindex.** Nothing tolerant was written while it was off, so blocking cannot reach any profile created or updated in that period, and tolerant matching quietly under-matches. Any change to a rule rebuilds its attribute's keys across the organisation, so `PATCH` each active fuzzy rule to `"unification_method": "deterministic"` and, once that returns `200`, back to `"fuzzy"`. Without that step, enabling the feature looks like it did nothing.
 
 ---
 
@@ -363,14 +354,14 @@ The same as both temporary, except that no new master is created: when neither p
 
 After the master/child relationship is resolved, `MergeProfiles` is called. It walks each schema attribute for the org and applies the attribute's `merge_strategy`.
 
-Identity attributes are the exception when only one of the profiles is permanent. The identity provider is the source of truth for them, so the merged profile keeps every value the permanent profile has, whatever the strategy, and the temporary profile only fills the attributes the permanent one has no value for. When an anonymous profile is linked to a user who already has a profile, at login or through `/profiles/link`, the same applies: before the link, it drops the identity attributes the user's profile has a value for. When the user has no permanent profile, `/profiles/link` reads the user from the identity provider and makes the anonymous profile the permanent one with the user's attributes, so there is nothing to merge. It rejects a `user_id` that the identity provider does not have with `CDS-11019`.
+Identity attributes are the exception when only one of the profiles is permanent. The identity provider is the source of truth for them, so the merged profile keeps every value the permanent profile has, whatever the strategy, and the temporary profile only fills the attributes the permanent one has no value for. When an anonymous profile is linked to a user who already has a profile, at login or through `/profiles/link`, the same applies: before the link, it drops the identity attributes the user's profile has a value for. When the user has no permanent profile, `/profiles/link` reads the user from the identity provider and makes the anonymous profile the permanent one with the user's attributes, so there is nothing to merge.
 
 The strategies:
 
 | Strategy | Behaviour |
 |---|---|
 | `overwrite` | Incoming value replaces existing |
-| `combine` | Both values combined into an array |
+| `combine` | Multi-valued: the union of both arrays, without duplicates (duplicates are kept in `complex` attributes; multi-valued `date` and `epoch` attributes are not combined, and the incoming value replaces the existing one). Single-valued: two objects are merged field by field; any other value is replaced by the incoming one |
 
 The merged result is written back to the master profile across three stores: `identity_attributes`, `traits`, and `application_data`.
 
